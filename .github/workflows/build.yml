@@ -60,84 +60,69 @@ jobs:
             exit 1
           fi
 
-      - name: Setup Android build template in project
-        run: |
-          TEMPLATES_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
-          echo "=== Installing Android template into project dir ==="
-          unzip -o -q "$TEMPLATES_DIR/android_source.zip" -d android/
-          # Godot 4.3 needs the template at the project root
-          chmod +x android/gradlew 2>/dev/null || true
-          # Make gradlew executable if it exists
-          ls android/build.gradle* android/gradlew* 2>/dev/null || true
-
-      - name: Export debug APK (direct — with template present)
+      - name: Export PCK
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
-          CI: true
         run: |
           mkdir -p build
-          echo "=== Exporting APK (xvfb + --headless with android template in project) ==="
-          xvfb-run godot \
-            --headless \
-            --export-debug "Android" "build/graviball.apk" 2>&1 | tee /tmp/export.log
-
-          if [ ! -f "build/graviball.apk" ]; then
-            echo "Direct export failed, checking logs:"
-            cat /tmp/export.log
-            exit 1
-          fi
-          ls -la build/
-
-      - name: Sign APK
-        run: |
-          cd build
-          zipalign -f 4 graviball.apk graviball-aligned.apk
-          apksigner sign \
-            --ks "$HOME/.android/debug.keystore" \
-            --ks-pass pass:android \
-            --key-pass pass:android \
-            --ks-key-alias androiddebugkey \
-            --in graviball-aligned.apk \
-            --out graviball-signed.apk
-          apksigner verify --print-certs graviball-signed.apk
-          mv graviball-signed.apk graviball.apk
-          rm -f graviball-aligned.apk
-          ls -la
-
-      - name: Fallback to PCK + Gradle if direct failed
-        if: failure() && always()
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
-        run: |
-          echo "=== Direct export failed, falling back to PCK + Gradle ===="
-          # Export PCK
+          echo "=== Exporting PCK ==="
           xvfb-run godot \
             --display-driver x11 \
             --rendering-driver opengl3 \
             --export-pack "Android" "build/graviball.pck" 2>&1 | tee /tmp/pck.log
+
           if [ ! -f "build/graviball.pck" ]; then
-            echo "PCK export also failed:" ; cat /tmp/pck.log ; exit 1
+            echo "PCK export failed:"
+            cat /tmp/pck.log
+            exit 1
+          fi
+          echo "PCK size: $(wc -c < build/graviball.pck) bytes"
+          ls -la build/
+
+      - name: Build APK with Gradle & sign
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+        run: |
+          TEMPLATES_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
+          if [ ! -f "$TEMPLATES_DIR/android_source.zip" ]; then
+            echo "ERROR: android_source.zip not found in templates"
+            ls -la "$TEMPLATES_DIR" || true
+            exit 1
           fi
 
-          # Build via Gradle
-          TEMPLATES_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
           rm -rf gradle_build
           unzip -o -q "$TEMPLATES_DIR/android_source.zip" -d gradle_build
           mkdir -p gradle_build/assets
           cp build/graviball.pck gradle_build/assets/data.pck
+
           cd gradle_build
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon 2>&1 | tee /tmp/gradle.log
 
           APK=$(find ./build/outputs/apk -name "*.apk" 2>/dev/null | head -1)
-          if [ -z "$APK" ]; then echo "No APK" ; exit 1 ; fi
-          cp "$APK" $GITHUB_WORKSPACE/build/graviball-unsigned.apk
+          if [ -z "$APK" ]; then
+            echo "ERROR: No APK found"
+            find ./build -name "*.apk" 2>&1 || true
+            exit 1
+          fi
+          echo "Unsigned APK: $APK"
+          cp "$APK" "$GITHUB_WORKSPACE/build/graviball-unsigned.apk"
 
           # Sign
-          cd $GITHUB_WORKSPACE/build
+          cd "$GITHUB_WORKSPACE/build"
           zipalign -f 4 graviball-unsigned.apk graviball-aligned.apk
-          apksigner sign --ks $HOME/.android/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out graviball.apk graviball-aligned.apk
-          ls -la
+          apksigner sign \
+            --ks "$HOME/.android/debug.keystore" \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --out graviball.apk \
+            graviball-aligned.apk
+
+          echo "=== Signature verification ==="
+          apksigner verify --print-certs graviball.apk
+          rm -f graviball-unsigned.apk graviball-aligned.apk
+          ls -la "$GITHUB_WORKSPACE/build/"
 
       - name: Verify APK exists
         run: |
@@ -145,8 +130,9 @@ jobs:
             echo "FATAL: APK not produced"
             exit 1
           fi
-          file "build/graviball.apk"
+          file build/graviball.apk
           ls -la build/
+          echo "APK size: $(ls -lh build/graviball.apk | awk '{print $5}')"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

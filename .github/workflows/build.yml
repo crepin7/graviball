@@ -1,0 +1,144 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install xvfb + android tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb zipalign apksigner
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses + install platforms
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+
+      - name: Generate debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkey -v -keystore "$HOME/.android/debug.keystore" \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Setup Godot 4.3 (with export templates)
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.3.0
+          use-dotnet: false
+          include-templates: true
+          cache: true
+
+      - name: Initial import (creates .godot cache)
+        run: |
+          xvfb-run godot --headless --import 2>&1 || true
+
+      - name: Try direct APK export first
+        id: try_direct
+        continue-on-error: true
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+        run: |
+          mkdir -p build
+          echo "=== Trying --export-debug Android (direct APK) ==="
+          xvfb-run godot \
+            --headless \
+            --export-debug "Android" "build/graviball.apk" 2>&1 | tee /tmp/direct_export.log
+          ls -la build/
+
+      - name: Fallback to PCK + Gradle if direct failed
+        if: steps.try_direct.outcome != 'success' || steps.try_direct.conclusion != 'success'
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+        run: |
+          echo "=== Direct export failed, falling back to PCK + Gradle ==="
+          cat /tmp/direct_export.log 2>&1 || true
+          echo "----"
+          echo "=== Exporting PCK ==="
+          xvfb-run godot \
+            --display-driver x11 \
+            --rendering-driver opengl3 \
+            --export-pack "Android" "build/graviball.pck" 2>&1 | tee /tmp/pck.log
+
+          if [ ! -f "build/graviball.pck" ]; then
+            echo "PCK export failed:"
+            cat /tmp/pck.log
+            exit 1
+          fi
+
+          TEMPLATES_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
+          if [ ! -f "$TEMPLATES_DIR/android_source.zip" ]; then
+            echo "ERROR: android_source.zip not found in templates"
+            ls -la "$TEMPLATES_DIR" || true
+            exit 1
+          fi
+
+          rm -rf android_build
+          echo "=== Extracting Android Gradle template ==="
+          unzip -o -q "$TEMPLATES_DIR/android_source.zip" -d "$GITHUB_WORKSPACE/android_build"
+
+          mkdir -p "$GITHUB_WORKSPACE/android_build/assets"
+          cp "build/graviball.pck" "$GITHUB_WORKSPACE/android_build/assets/data.pck"
+
+          cd "$GITHUB_WORKSPACE/android_build"
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon 2>&1 | tee /tmp/gradle.log
+
+          if [ -f "./build/outputs/apk/debug/android-debug.apk" ]; then
+            cp ./build/outputs/apk/debug/android-debug.apk "$GITHUB_WORKSPACE/build/graviball.apk"
+          elif [ -f "./build/outputs/apk/debug/app-debug.apk" ]; then
+            cp ./build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/build/graviball.apk"
+          else
+            echo "ERROR: APK not found. Looking for any APK:"
+            find ./build -name "*.apk" 2>&1 || true
+            exit 1
+          fi
+
+          ls -la "$GITHUB_WORKSPACE/build/"
+
+      - name: Verify APK exists
+        run: |
+          if [ ! -f "build/graviball.apk" ]; then
+            echo "FATAL: APK not produced"
+            exit 1
+          fi
+          file build/graviball.apk
+          ls -la build/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: graviball-android
+          path: build/graviball.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload PCK (for debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graviball-pck
+          path: build/graviball.pck
+          retention-days: 7

@@ -1,0 +1,16 @@
+[gd_scene load_steps=4 format=3 uid="uid://b8gxq1gravib03"]
+
+[ext_resource type="Script" path="res://scripts/wall.gd" id="1_wall"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_wall"]
+size = Vector2(100, 100)
+
+[node name="Wall" type="StaticBody2D"]
+script = ExtResource("1_wall")
+
+[node name="Collision" type="CollisionShape2D" parent="."]
+shape = SubResource("RectangleShape2D_wall")
+
+[node name="Visual" type="Polygon2D" parent="."]
+color = Color(0.15, 0.15, 0.2, 1)
+polygon = PackedVector2Array(-50, -50, 50, -50, 50, 50, -50, 50)

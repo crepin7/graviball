@@ -1,0 +1,27 @@
+# Godot 4+ specific files
+.godot/
+.import/
+export.cfg
+export_presets.cfg
+
+# Android build artifacts
+android_build/
+*.apk
+*.aab
+
+# Gradle
+.gradle/
+build/
+local.properties
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

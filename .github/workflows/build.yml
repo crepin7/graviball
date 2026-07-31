@@ -51,31 +51,20 @@ jobs:
           include-templates: true
           cache: true
 
-      - name: Initial import (creates .godot cache)
+      - name: Initial import (creates .godot cache + parse-check scenes)
         run: |
-          xvfb-run godot --headless --import 2>&1 || true
+          xvfb-run godot --headless --import 2>&1 | tee /tmp/import.log
+          if grep -q "Parse Error" /tmp/import.log; then
+            echo "::error::Scene parse error detected"
+            cat /tmp/import.log
+            exit 1
+          fi
 
-      - name: Try direct APK export first
-        id: try_direct
-        continue-on-error: true
+      - name: Export PCK
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
         run: |
           mkdir -p build
-          echo "=== Trying --export-debug Android (direct APK) ==="
-          xvfb-run godot \
-            --headless \
-            --export-debug "Android" "build/graviball.apk" 2>&1 | tee /tmp/direct_export.log
-          ls -la build/
-
-      - name: Fallback to PCK + Gradle if direct failed
-        if: steps.try_direct.outcome != 'success' || steps.try_direct.conclusion != 'success'
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
-        run: |
-          echo "=== Direct export failed, falling back to PCK + Gradle ==="
-          cat /tmp/direct_export.log 2>&1 || true
-          echo "----"
           echo "=== Exporting PCK ==="
           xvfb-run godot \
             --display-driver x11 \
@@ -87,7 +76,12 @@ jobs:
             cat /tmp/pck.log
             exit 1
           fi
+          ls -la build/
 
+      - name: Build APK with Gradle
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+        run: |
           TEMPLATES_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
           if [ ! -f "$TEMPLATES_DIR/android_source.zip" ]; then
             echo "ERROR: android_source.zip not found in templates"
@@ -106,16 +100,24 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon 2>&1 | tee /tmp/gradle.log
 
-          if [ -f "./build/outputs/apk/debug/android-debug.apk" ]; then
-            cp ./build/outputs/apk/debug/android-debug.apk "$GITHUB_WORKSPACE/build/graviball.apk"
-          elif [ -f "./build/outputs/apk/debug/app-debug.apk" ]; then
-            cp ./build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/build/graviball.apk"
-          else
-            echo "ERROR: APK not found. Looking for any APK:"
+          APK_PATH=""
+          for candidate in \
+            "./build/outputs/apk/debug/android-debug.apk" \
+            "./build/outputs/apk/debug/app-debug.apk" \
+            "./build/outputs/apk/debug/GRAVIBALL-debug.apk"; do
+            if [ -f "$candidate" ]; then
+              APK_PATH="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: No APK found."
             find ./build -name "*.apk" 2>&1 || true
             exit 1
           fi
 
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/build/graviball.apk"
           ls -la "$GITHUB_WORKSPACE/build/"
 
       - name: Verify APK exists

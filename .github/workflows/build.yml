@@ -102,6 +102,7 @@ jobs:
 
           APK_PATH=""
           for candidate in \
+            "./build/outputs/apk/debug/android_debug.apk" \
             "./build/outputs/apk/debug/android-debug.apk" \
             "./build/outputs/apk/debug/app-debug.apk" \
             "./build/outputs/apk/debug/GRAVIBALL-debug.apk"; do
@@ -112,7 +113,7 @@ jobs:
           done
 
           if [ -z "$APK_PATH" ]; then
-            echo "ERROR: No APK found."
+            echo "ERROR: No APK found. Listing all APKs:"
             find ./build -name "*.apk" 2>&1 || true
             exit 1
           fi

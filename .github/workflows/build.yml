@@ -118,7 +118,23 @@ jobs:
             exit 1
           fi
 
-          cp "$APK_PATH" "$GITHUB_WORKSPACE/build/graviball.apk"
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/build/graviball-unsigned.apk"
+
+          # Sign the APK with the debug keystore (unsigned APKs are refused by Android)
+          echo "=== Signing APK ==="
+          cd "$GITHUB_WORKSPACE/build"
+          zipalign -f 4 graviball-unsigned.apk graviball-aligned.apk
+          apksigner sign \
+            --ks "$HOME/.android/debug.keystore" \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --out graviball.apk \
+            graviball-aligned.apk
+
+          # Verify signature
+          apksigner verify --print-certs graviball.apk
+          rm -f graviball-unsigned.apk graviball-aligned.apk
           ls -la "$GITHUB_WORKSPACE/build/"
 
       - name: Verify APK exists
